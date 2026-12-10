@@ -27,6 +27,13 @@ Available variables:
 
     See [env_logger](https://docs.rs/env_logger/latest/env_logger/)
     documentation for more configuration options.
+- `DISABLE_AUTH`: Set to `true` to disable authentication, otherwise the following
+  environment variables must be supplied.
+- `JWKS_URLS`: Comma-separated list of JWKS URLs containing the public keys the
+  JWTs will be checked against
+- `CLIENT_IDS`: Comma-separated list of valid client IDs for the JWTs (value in the
+  `aud` claim)
+- `ISSUER_URLS`: Comma-separated list of valid issuer URLs for the JWTs
 
 ## Deployment
 
