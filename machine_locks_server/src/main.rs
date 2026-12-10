@@ -25,14 +25,19 @@ use tokio::{net::TcpListener, sync::broadcast};
 use crate::routes::router;
 
 #[derive(Debug, Clone)]
+struct AuthState {
+    keys: Vec<CoreJsonWebKey>,
+    client_ids: HashSet<ClientId>,
+    issuer_urls: HashSet<IssuerUrl>,
+}
+
+#[derive(Debug, Clone)]
 struct AppState {
     db: SqlitePool,
     /// Map from machine ID -> channel, where a broadcast indicates a change in the queue
     /// Broadcast is sent whenever a lock is released
     machine_channels: Arc<Mutex<HashMap<i64, broadcast::Sender<()>>>>,
-    keys: Vec<CoreJsonWebKey>,
-    client_ids: HashSet<ClientId>,
-    issuer_urls: HashSet<IssuerUrl>,
+    auth: Option<AuthState>,
 }
 
 impl AppState {
@@ -130,28 +135,36 @@ async fn main() -> Result<()> {
         .redirect(Policy::none())
         .build()?;
 
-    // Load keys
-    info!("Loading JWKS keys");
-    let mut keys = vec![];
+    let auth = if dotenvy::var("DISABLE_AUTH").ok().as_deref() != Some("true") {
+        // Load keys
+        info!("Loading JWKS keys");
+        let mut keys = vec![];
 
-    for url in dotenvy::var("JWKS_URLS")?.split(",") {
-        let jwks = CoreJsonWebKeySet::fetch_async(&JsonWebKeySetUrl::new(url.to_owned())?, &client)
-            .await?;
-        keys.extend(jwks.keys().iter().cloned());
-    }
+        for url in dotenvy::var("JWKS_URLS")?.split(",") {
+            let jwks =
+                CoreJsonWebKeySet::fetch_async(&JsonWebKeySetUrl::new(url.to_owned())?, &client)
+                    .await?;
+            keys.extend(jwks.keys().iter().cloned());
+        }
+        Some(AuthState {
+            keys,
+            client_ids: dotenvy::var("CLIENT_IDS")?
+                .split(",")
+                .map(|id| ClientId::new(id.to_owned()))
+                .collect(),
+            issuer_urls: dotenvy::var("ISSUER_URLS")?
+                .split(",")
+                .flat_map(|url| IssuerUrl::new(url.to_owned()).into_iter())
+                .collect(),
+        })
+    } else {
+        None
+    };
 
     let state = AppState {
         db: pool,
         machine_channels: Arc::new(Mutex::new(HashMap::new())),
-        keys,
-        client_ids: dotenvy::var("CLIENT_IDS")?
-            .split(",")
-            .map(|id| ClientId::new(id.to_owned()))
-            .collect(),
-        issuer_urls: dotenvy::var("ISSUER_URLS")?
-            .split(",")
-            .flat_map(|url| IssuerUrl::new(url.to_owned()).into_iter())
-            .collect(),
+        auth,
     };
 
     let app = router()

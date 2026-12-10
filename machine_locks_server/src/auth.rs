@@ -28,6 +28,11 @@ pub async fn layer(
     mut request: Request,
     next: Next,
 ) -> impl IntoResponse {
+    // Bypass auth if configured to do so
+    let Some(state) = state.auth else {
+        return Ok(next.run(request).await);
+    };
+
     let headers = request.headers();
     let auth_header = headers
         .get(http::header::AUTHORIZATION)

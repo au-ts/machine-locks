@@ -156,9 +156,12 @@ impl ApiClient {
         })
     }
 
-    fn wrap_auth(&self, req: RequestBuilder) -> Result<RequestBuilder> {
+    fn wrap_auth(&self, mut req: RequestBuilder) -> Result<RequestBuilder> {
+        if let Ok((_, token)) = self.auth_state.id_token_claims() {
+            req = req.bearer_auth(token);
+        }
+
         Ok(req
-            .bearer_auth(self.auth_state.id_token_claims()?.1)
             .header(
                 HeaderName::from_static("x-auth-client-id"),
                 self.auth_state.client.client_id().to_string(),
@@ -247,7 +250,7 @@ impl ApiClient {
 
         let result = 'outer: {
             let iterator: Box<dyn Iterator<Item = u32>> = num_retries
-                .map(|n| Box::new((0..n).into_iter()) as Box<dyn Iterator<Item = u32>>)
+                .map(|n| Box::new(0..n) as Box<dyn Iterator<Item = u32>>)
                 .unwrap_or(Box::new(std::iter::repeat(0)));
 
             for _ in iterator {
@@ -355,7 +358,7 @@ pub fn machines_table(machines: &Vec<Machine>) {
     println!("{}", table.with(Style::modern()))
 }
 
-fn machine_comannd(client: &ApiClient, command: MachineCommands) -> Result<()> {
+fn machine_command(client: &ApiClient, command: MachineCommands) -> Result<()> {
     match command {
         MachineCommands::Set {
             machine: _,
@@ -487,7 +490,7 @@ fn main() -> Result<()> {
     env_logger::init();
 
     match cli.command {
-        Commands::Machines { command } => machine_comannd(&client, command)?,
+        Commands::Machines { command } => machine_command(&client, command)?,
         Commands::Sem { command } => sem_commands(&client, command)?,
         Commands::Auth { command } => auth_commands(command)?,
     }
