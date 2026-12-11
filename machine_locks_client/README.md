@@ -39,6 +39,8 @@ Available variables:
   must include a trailing slash.
 - `MACHINE_LOCKS_ISSUER_URL` _(optional)_: OIDC issuer URL for authentication.
 - `MACHINE_LOCKS_CLIENT_ID` _(optional)_: OIDC client ID for authentication.
+- `MACHINE_LOCKS_DISABLE_AUTH` _(optional)_: Set to `true` to disable sending authentication data.
+  This will only work if the server also has disabled authentication.
 - `RUST_LOG` _(optional)_: Log verbosity, one of:
   - error (default)
   - warn

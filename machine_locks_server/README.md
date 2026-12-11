@@ -17,6 +17,7 @@ Available variables:
   defaulting to 7200s (2 hours).
 - `SERVER_POLL_PERIOD` _(optional)_: The time in seconds the server holds open
   the HTTP long polling connection, defaulting to 30 seconds.
+- `PORT` _(optional)_: Port for server to listen on, defaulting to 3000
 - `RUST_LOG` _(optional)_: Log verbosity, one of:
   - error (default)
   - warn
