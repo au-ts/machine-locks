@@ -1,0 +1,6 @@
+[workspace]
+resolver = "3"
+members = ["common", "machine_locks_client", "machine_locks_server"]
+
+[profile.dev.package.sqlx-macros]
+opt-level = 3
