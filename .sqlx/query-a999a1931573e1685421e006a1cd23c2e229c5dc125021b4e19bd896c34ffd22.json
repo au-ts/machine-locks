@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE jobs SET\n        released_lock_at = CURRENT_TIMESTAMP\n        WHERE id = ?\n        RETURNING *",
+  "query": "UPDATE jobs SET\n            released_lock_at = CURRENT_TIMESTAMP\n        WHERE id = ?\n        RETURNING id as \"id!\",\n            created_at,\n            acquired_lock_at,\n            released_lock_at,\n            timeout,\n            priority,\n            job_name,\n            owner,\n            machine_id",
   "describe": {
     "columns": [
       {
-        "name": "id",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": {
@@ -107,7 +107,7 @@
       "Right": 1
     },
     "nullable": [
-      false,
+      null,
       false,
       true,
       true,
@@ -118,5 +118,5 @@
       false
     ]
   },
-  "hash": "ae57b5f278886d22fd611b000819a47a3f7184aadffd54ed213630cbd9a9816d"
+  "hash": "a999a1931573e1685421e006a1cd23c2e229c5dc125021b4e19bd896c34ffd22"
 }
