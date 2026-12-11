@@ -251,9 +251,17 @@ async fn release_job(
     let job = query_as!(
         Job,
         "UPDATE jobs SET
-        released_lock_at = CURRENT_TIMESTAMP
+            released_lock_at = CURRENT_TIMESTAMP
         WHERE id = ?
-        RETURNING *",
+        RETURNING id as \"id!\",
+            created_at,
+            acquired_lock_at,
+            released_lock_at,
+            timeout,
+            priority,
+            job_name,
+            owner,
+            machine_id",
         id
     )
     .fetch_one(&state.db)
