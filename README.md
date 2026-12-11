@@ -1,5 +1,22 @@
 # machine-locks
 
+## Testing
+
+Run the script in `tests/stress_test.py`:
+
+```bash
+python test/stress_test.py --help
+```
+
+Running with no options spawns as many workers as the number of your machine's
+logical cores, with 100 iterations each. Each iteration acquires and releases a lock,
+optionally also starting a job and then cancelling it in between. The script creates
+a sequence of events across all worker threads and validates the following invariants:
+
+- FIFO ordering of jobs
+- Mutual exclusion over having access to machine
+- Forward progress: no hanging/deadlocks
+
 ## Design
 
 This repository is split into a HTTP server and a CLI client to be called by
