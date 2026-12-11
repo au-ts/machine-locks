@@ -137,11 +137,11 @@ enum MachineCommands {
 pub struct ApiClient {
     pub client: Client,
     pub base_url: Url,
-    pub auth_state: AuthState,
+    pub auth_state: Option<AuthState>,
 }
 
 impl ApiClient {
-    pub fn new(auth_state: AuthState) -> Result<Self> {
+    pub fn new(auth_state: Option<AuthState>) -> Result<Self> {
         Ok(ApiClient {
             // TODO: configurable timeouts by env vars
             client: Client::builder()
@@ -156,20 +156,20 @@ impl ApiClient {
         })
     }
 
-    fn wrap_auth(&self, mut req: RequestBuilder) -> Result<RequestBuilder> {
-        if let Ok((_, token)) = self.auth_state.id_token_claims() {
-            req = req.bearer_auth(token);
-        }
-
-        Ok(req
-            .header(
-                HeaderName::from_static("x-auth-client-id"),
-                self.auth_state.client.client_id().to_string(),
-            )
-            .header(
-                HeaderName::from_static("x-auth-issuer"),
-                self.auth_state.issuer.to_string(),
-            ))
+    fn wrap_auth(&self, req: RequestBuilder) -> Result<RequestBuilder> {
+        Ok(if let Some(state) = &self.auth_state {
+            req.bearer_auth(state.id_token_claims()?.1)
+                .header(
+                    HeaderName::from_static("x-auth-client-id"),
+                    state.client.client_id().to_string(),
+                )
+                .header(
+                    HeaderName::from_static("x-auth-issuer"),
+                    state.issuer.to_string(),
+                )
+        } else {
+            req
+        })
     }
 
     pub fn get(&self, endpoint: &str) -> Result<RequestBuilder> {
@@ -238,6 +238,8 @@ impl ApiClient {
             .as_i64()
             .ok_or(anyhow!("Expected job ID to fit in i64"))?;
 
+        println!("Job created, id {}", job_id); // Used by test script for creation event
+
         let self_clone = self.clone();
         if let Err(e) = ctrlc::set_handler(move || {
             if let Err(e) = self_clone.cancel(job_id) {
@@ -287,7 +289,11 @@ impl ApiClient {
 
         match jobs.first() {
             Some(active_job) if active_job.acquired_lock_at.is_some() => {
-                if force || active_job.owner == self.auth_state.username()? {
+                if force
+                    || active_job.owner
+                        == (self.auth_state.as_ref().and_then(|s| s.username().ok()))
+                            .ok_or(anyhow!("No auth state and --force not supplied"))?
+                {
                     // This is not a race: the specific job ID is specified and releasing is idempotent
                     self.post(&format!("jobs/{}/release", active_job.id))?
                         .send()?
@@ -486,7 +492,14 @@ fn sem_commands(client: &ApiClient, command: SemCommands) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let client = ApiClient::new(AuthState::new(KeyringTokenStore)?)?;
+
+    let client = ApiClient::new(
+        if env::var("MACHINE_LOCKS_DISABLE_AUTH").as_deref() == Ok("true") {
+            None
+        } else {
+            Some(AuthState::new(KeyringTokenStore)?)
+        },
+    )?;
     env_logger::init();
 
     match cli.command {

@@ -195,9 +195,18 @@ async fn get_jobs(State(state): State<AppState>) -> AppResult<impl IntoResponse>
 
 async fn create_job(
     State(state): State<AppState>,
-    Extension(AuthContext(claims)): Extension<AuthContext>,
+    ctx: Option<Extension<AuthContext>>,
     Json(job): Json<Job>,
 ) -> AppResult<impl IntoResponse> {
+    let owner = if let Some(Extension(AuthContext(claims))) = ctx {
+        &claims
+            .preferred_username()
+            .ok_or(AppError(StatusCode::BAD_REQUEST))?
+            .to_string()
+    } else {
+        "default"
+    };
+
     state
         .validate_machine_available(job.machine_id)
         .await
@@ -210,10 +219,7 @@ async fn create_job(
         job.timeout,
         job.priority,
         job.job_name,
-        &claims
-            .preferred_username()
-            .ok_or(AppError(StatusCode::BAD_REQUEST))?
-            .to_string(),
+        owner,
         job.machine_id
     )
     .fetch_one(&state.db)

@@ -47,7 +47,7 @@ impl AppState {
         match channel {
             Some(sender) => sender.clone(),
             None => {
-                let (sender, _) = broadcast::channel(16);
+                let (sender, _) = broadcast::channel(4096);
                 channels.insert(machine_id, sender.clone());
                 sender
             }
@@ -171,8 +171,13 @@ async fn main() -> Result<()> {
         .route_layer(from_fn_with_state(state.clone(), auth::layer))
         .with_state(state);
 
-    let listener = TcpListener::bind("0.0.0.0:3000").await?;
-    info!("Serving at http://localhost:3000");
+    let port = dotenvy::var("PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3000u16);
+
+    let listener = TcpListener::bind(("0.0.0.0", port)).await?;
+    info!("Serving at http://localhost:{}", port);
     axum::serve(listener, app).await?;
     Ok(())
 }
