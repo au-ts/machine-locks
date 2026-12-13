@@ -266,7 +266,7 @@ fn print_claims(claims: &CoreIdTokenClaims) {
             .map(|e| e.to_string())
             .as_deref()
             .unwrap_or("<username not set>"),
-        claims.subject().to_string(),
+        **claims.subject(),
         claims.expiration()
     );
 }

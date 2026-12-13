@@ -276,7 +276,7 @@ impl ApiClient {
             break 'outer Err(anyhow!("Failed to acquire lock within specified retries"));
         };
 
-        if let Err(_) = result {
+        if result.is_err() {
             self.cancel(job_id)
                 .context("Failed to cancel job of failed acquisition")?;
         };
