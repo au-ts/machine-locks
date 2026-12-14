@@ -48,8 +48,30 @@
         }
       },
       {
-        "name": "job_name",
+        "name": "timeout",
         "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "timeout"
+          }
+        }
+      },
+      {
+        "name": "priority",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "name": "job_name",
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +82,7 @@
       },
       {
         "name": "owner",
-        "ordinal": 5,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -78,6 +100,8 @@
       false,
       true,
       true,
+      true,
+      false,
       true,
       false
     ]

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs SET acquired_lock_at = ? WHERE jobs.acquired_lock_at IS NULL\n                AND NOT EXISTS (\n                    SELECT 1 FROM tickets WHERE\n                        tickets.job_id = jobs.id\n                        AND tickets.waiting_since IS NULL\n            )\n            RETURNING jobs.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "13aeadd0fcf0fb5e8a52d1d570665293999e59d69d7d48504be72e9ae91bc5ed"
+}
