@@ -48,11 +48,16 @@ CREATE TABLE IF NOT EXISTS jobs (
     timeout INTEGER,
     priority INTEGER NOT NULL DEFAULT 0, -- task priority, larger is higher priority
     job_name TEXT, -- equivalent of MQ's `key` field.
-    owner TEXT NOT NULL, -- POSIX user who owns the lock
-    machine_id INTEGER NOT NULL REFERENCES machines (id) ON DELETE CASCADE
+    owner TEXT NOT NULL -- POSIX user who owns the lock
 );
 
--- speed up looking for active jobs
-CREATE INDEX idx_jobs_active_locks
-ON jobs (machine_id, acquired_lock_at)
-WHERE released_lock_at IS NULL AND acquired_lock_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    acquired_lock_at DATETIME, -- denormalised
+    released_lock_at DATETIME, -- denormalised
+    timeout INTEGER, -- denormalised
+    priority INTEGER NOT NULL DEFAULT 0, -- denormalised
+    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    machine_id INTEGER NOT NULL REFERENCES machines (id) ON DELETE CASCADE
+);

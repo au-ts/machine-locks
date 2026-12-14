@@ -31,12 +31,13 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post},
 };
+use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{query, query_as};
+use sqlx::{QueryBuilder, query, query_as};
 use tokio::time::timeout;
 
 use crate::{AppError, AppResult, AppState, auth::AuthContext};
-use common::{Job, Machine, PollStatus};
+use common::{Job, JobInfo, Machine, PollStatus};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -86,9 +87,11 @@ async fn get_machine_jobs(
         query_as!(
             Job,
             "
-        SELECT * FROM jobs
-        WHERE machine_id = ? AND released_lock_at IS NULL
-        ORDER BY priority DESC, created_at ASC
+        SELECT jobs.* FROM jobs
+        JOIN tickets ON tickets.job_id = jobs.id
+        WHERE tickets.machine_id = ? AND tickets.released_lock_at IS NULL
+        GROUP BY jobs.id
+        ORDER BY priority DESC, id ASC
     ",
             id
         )
@@ -116,9 +119,9 @@ async fn get_locked_machines(State(state): State<AppState>) -> AppResult<impl In
             Machine,
             "
         SELECT m.* FROM machines m
-        JOIN jobs j ON m.id = j.machine_id
-        WHERE j.released_lock_at IS NULL
-            AND acquired_lock_at IS NOT NULL
+        JOIN tickets t ON m.id = t.machine_id
+        WHERE t.released_lock_at IS NULL
+            AND t.acquired_lock_at IS NOT NULL
         GROUP BY m.id
     "
         )
@@ -196,8 +199,12 @@ async fn get_jobs(State(state): State<AppState>) -> AppResult<impl IntoResponse>
 async fn create_job(
     State(state): State<AppState>,
     ctx: Option<Extension<AuthContext>>,
-    Json(job): Json<Job>,
+    Json(job_info): Json<JobInfo>,
 ) -> AppResult<impl IntoResponse> {
+    if job_info.machines.len() < 1 {
+        return Err(AppError(StatusCode::BAD_REQUEST));
+    }
+    // This is only None when the server has authentication disabled
     let owner = if let Some(Extension(AuthContext(claims))) = ctx {
         &claims
             .preferred_username()
@@ -207,23 +214,37 @@ async fn create_job(
         "default"
     };
 
-    state
-        .validate_machine_available(job.machine_id)
-        .await
-        .map_err(|_| AppError(StatusCode::NOT_FOUND))?;
+    for machine in &job_info.machines {
+        state
+            .validate_machine_available(*machine)
+            .await
+            .map_err(|_| AppError(StatusCode::NOT_FOUND))?;
+    }
 
     let job = query!(
-        "INSERT INTO jobs (timeout, priority, job_name, owner, machine_id) VALUES
-        (?, ?, ?, ?, ?)
+        "INSERT INTO jobs (timeout, priority, job_name, owner) VALUES
+        (?, ?, ?, ?)
         RETURNING id",
-        job.timeout,
-        job.priority,
-        job.job_name,
+        job_info.job.timeout,
+        job_info.job.priority,
+        job_info.job.job_name,
         owner,
-        job.machine_id
     )
     .fetch_one(&state.db)
     .await?;
+
+    // Tickets for each machine
+    let mut query_builder =
+        QueryBuilder::new("INSERT INTO tickets (timeout, priority, job_id, machine_id) ");
+
+    query_builder.push_values(job_info.machines.iter(), |mut b, machine| {
+        b.push_bind(job_info.job.timeout)
+            .push_bind(job_info.job.priority)
+            .push_bind(job.id)
+            .push_bind(machine);
+    });
+
+    query_builder.build().execute(&state.db).await?;
 
     Ok(Json(json!({
         "id": job.id
@@ -248,27 +269,47 @@ async fn release_job(
     State(state): State<AppState>,
     Path((id,)): Path<(i64,)>,
 ) -> AppResult<impl IntoResponse> {
+    let mut tx = state.db.begin().await?;
+
+    let now = Utc::now().naive_utc();
     let job = query_as!(
         Job,
-        "UPDATE jobs SET
-            released_lock_at = CURRENT_TIMESTAMP
+        "UPDATE jobs
+            SET released_lock_at = ?
         WHERE id = ?
         RETURNING id as \"id!\",
-            created_at,
-            acquired_lock_at,
-            released_lock_at,
-            timeout,
-            priority,
-            job_name,
-            owner,
-            machine_id",
+                    created_at,
+                    acquired_lock_at,
+                    released_lock_at,
+                    timeout,
+                    priority,
+                    job_name,
+                    owner",
+        now,
         id
     )
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
-    let sender = state.get_or_create_sender(job.machine_id);
-    let _ = sender.send(()); // Sending may fail if there are no listeners on the channel, that is OK
+    let tickets = query!(
+        "UPDATE tickets
+            SET released_lock_at = ?
+            WHERE job_id = ?
+            RETURNING machine_id
+        ",
+        now,
+        id
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    for ticket in tickets {
+        let sender = state.get_or_create_sender(ticket.machine_id);
+        let _ = sender.send(()); // Sending may fail if there are no listeners on the channel, that is OK
+    }
+
     Ok(Json(job))
 }
 

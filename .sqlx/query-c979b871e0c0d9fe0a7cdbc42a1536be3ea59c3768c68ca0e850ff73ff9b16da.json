@@ -48,30 +48,8 @@
         }
       },
       {
-        "name": "timeout",
-        "ordinal": 4,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "jobs",
-            "name": "timeout"
-          }
-        }
-      },
-      {
-        "name": "priority",
-        "ordinal": 5,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "jobs",
-            "name": "priority"
-          }
-        }
-      },
-      {
         "name": "job_name",
-        "ordinal": 6,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,23 +60,12 @@
       },
       {
         "name": "owner",
-        "ordinal": 7,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "jobs",
             "name": "owner"
-          }
-        }
-      },
-      {
-        "name": "machine_id",
-        "ordinal": 8,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "jobs",
-            "name": "machine_id"
           }
         }
       }
@@ -112,9 +79,6 @@
       true,
       true,
       true,
-      false,
-      true,
-      false,
       false
     ]
   },
