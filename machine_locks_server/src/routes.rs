@@ -31,7 +31,8 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post},
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
+use futures::future::select_all;
 use serde_json::json;
 use sqlx::{QueryBuilder, query, query_as};
 use tokio::time::timeout;
@@ -81,8 +82,9 @@ async fn get_machine_jobs(
     State(state): State<AppState>,
     Path((id,)): Path<(i64,)>,
 ) -> AppResult<impl IntoResponse> {
-    state.release_expired_lock(id).await?;
-    state.advance_queue(id).await?;
+    // Don't send stale data to client
+    state.release_expired_locks().await?;
+
     Ok(Json(
         query_as!(
             Job,
@@ -201,7 +203,7 @@ async fn create_job(
     ctx: Option<Extension<AuthContext>>,
     Json(job_info): Json<JobInfo>,
 ) -> AppResult<impl IntoResponse> {
-    if job_info.machines.len() < 1 {
+    if job_info.machines.is_empty() {
         return Err(AppError(StatusCode::BAD_REQUEST));
     }
     // This is only None when the server has authentication disabled
@@ -305,10 +307,9 @@ async fn release_job(
 
     tx.commit().await?;
 
-    for ticket in tickets {
-        let sender = state.get_or_create_sender(ticket.machine_id);
-        let _ = sender.send(()); // Sending may fail if there are no listeners on the channel, that is OK
-    }
+    state
+        .advance_released_machines(tickets.iter().map(|ticket| ticket.machine_id))
+        .await?;
 
     Ok(Json(job))
 }
@@ -325,36 +326,31 @@ async fn poll_job(
                 .unwrap_or(30),
         ),
         async {
-            let job = query_as!(Job, "SELECT * FROM jobs WHERE id = ?", id)
-                .fetch_one(&state.db)
-                .await
-                .map_err(|_| AppError(StatusCode::NOT_FOUND))?;
+            let tickets = query!("SELECT machine_id FROM tickets WHERE job_id = ?", id)
+                .fetch_all(&state.db)
+                .await?;
 
-            // Cancel job immediately if machines was marked as unavailable
-            if state
-                .validate_machine_available(job.machine_id)
-                .await
-                .is_err()
-            {
-                query!("DELETE FROM jobs WHERE id = ?", id)
-                    .execute(&state.db)
-                    .await?;
-                return Err(AppError(StatusCode::NOT_FOUND));
+            // Cancel job immediately if any of the machines was marked as unavailable
+            for ticket in &tickets {
+                if state
+                    .validate_machine_available(ticket.machine_id)
+                    .await
+                    .is_err()
+                {
+                    query!("DELETE FROM jobs WHERE id = ?", id)
+                        .execute(&state.db)
+                        .await?;
+                    return Err(AppError(StatusCode::NOT_FOUND));
+                }
             }
 
-            let mut receiver = state.get_or_create_sender(job.machine_id).subscribe();
+            let mut receivers: Vec<_> = tickets
+                .iter()
+                .map(|ticket| state.get_or_create_sender(ticket.machine_id).subscribe())
+                .collect();
 
             loop {
-                state.release_expired_lock(job.machine_id).await?;
-                state.advance_queue(job.machine_id).await?;
-
-                let current_job = state.query_current_job(job.machine_id).await?;
-
-                if let Some(job) = current_job
-                    && job.id == id
-                {
-                    return Ok(Json(PollStatus::JobReady(job)));
-                }
+                state.release_expired_locks().await?;
 
                 let job = query_as!(Job, "SELECT * FROM jobs WHERE id = ?", id)
                     .fetch_one(&state.db)
@@ -365,7 +361,17 @@ async fn poll_job(
                     return Ok(Json(PollStatus::JobTimedOut(job)));
                 }
 
-                receiver.recv().await?;
+                if job.acquired_lock_at.is_some() {
+                    return Ok(Json(PollStatus::JobReady(job)));
+                }
+
+                select_all(
+                    receivers
+                        .iter_mut()
+                        .map(|receiver| Box::pin(receiver.recv())),
+                )
+                .await
+                .0?;
             }
         },
     )

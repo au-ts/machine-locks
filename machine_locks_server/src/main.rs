@@ -14,7 +14,6 @@ use std::{
 use anyhow::Result;
 use axum::{http::StatusCode, middleware::from_fn_with_state, response::IntoResponse};
 use chrono::Utc;
-use common::Job;
 use log::{LevelFilter, error, info};
 use openidconnect::{
     ClientId, IssuerUrl, JsonWebKeySetUrl,
@@ -22,8 +21,7 @@ use openidconnect::{
     reqwest::redirect::Policy,
 };
 use sqlx::{
-    ConnectOptions, QueryBuilder, SqlitePool, migrate, query, query_as,
-    sqlite::SqliteConnectOptions,
+    ConnectOptions, QueryBuilder, SqlitePool, migrate, query, sqlite::SqliteConnectOptions,
 };
 use tokio::{net::TcpListener, sync::broadcast};
 
@@ -59,24 +57,26 @@ impl AppState {
         }
     }
 
-    async fn query_current_job(&self, machine_id: i64) -> AppResult<Option<Job>> {
-        query_as!(
-            Job,
-            "SELECT jobs.* FROM jobs
-            JOIN tickets ON tickets.job_id = jobs.id
-            WHERE tickets.released_lock_at IS NULL AND tickets.machine_id = ? AND tickets.acquired_lock_at IS NOT NULL
-            LIMIT 1",
-            machine_id
-        )
-        .fetch_optional(&self.db)
-        .await
-        .map_err(Into::into)
+    /// Advances queues corresponding to supplied machines, including
+    /// broadcasting changes. It is sound to call this with queues that don't
+    /// actually have released machines: this operation is idempotent.
+    async fn advance_released_machines(
+        &self,
+        machines: impl Iterator<Item = i64>,
+    ) -> AppResult<()> {
+        for machine in machines {
+            self.advance_queue(machine).await?;
+            // Notify
+            let sender = self.get_or_create_sender(machine);
+            let _ = sender.send(()); // Sending may fail if there are no listeners on the channel, that is OK
+        }
+
+        Ok(())
     }
 
-    /// Releases any expired lock. This is idempotent: it is safe to call it
-    /// arbitrarily many times.
-    /// Returns machine IDs of released locks
-    async fn release_expired_lock(&self) -> AppResult<Vec<i64>> {
+    /// Releases expired locks, advancing the queue for affected machines
+    /// and broadcasting the release.
+    async fn release_expired_locks(&self) -> AppResult<()> {
         let now = Utc::now().naive_utc();
         let mut tx = self.db.begin().await?;
 
@@ -109,7 +109,10 @@ impl AppState {
 
         tx.commit().await?;
 
-        Ok(tickets.iter().map(|r| r.machine_id).collect())
+        self.advance_released_machines(tickets.iter().map(|ticket| ticket.machine_id))
+            .await?;
+
+        Ok(())
     }
 
     /// Atomically advances the queue
