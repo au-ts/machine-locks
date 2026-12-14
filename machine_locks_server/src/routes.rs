@@ -344,6 +344,12 @@ async fn poll_job(
                 }
             }
 
+            // Manually advance queue once at the start, rest is handled by
+            // releasing expired locks.
+            for ticket in &tickets {
+                state.advance_queue(ticket.machine_id).await?;
+            }
+
             let mut receivers: Vec<_> = tickets
                 .iter()
                 .map(|ticket| state.get_or_create_sender(ticket.machine_id).subscribe())
