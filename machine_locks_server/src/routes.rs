@@ -91,7 +91,7 @@ async fn get_machine_jobs(
         JOIN tickets ON tickets.job_id = jobs.id
         WHERE tickets.machine_id = ? AND tickets.released_lock_at IS NULL
         GROUP BY jobs.id
-        ORDER BY priority DESC, id ASC
+        ORDER BY priority DESC, jobs.id ASC
     ",
             id
         )

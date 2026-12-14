@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
     acquired_lock_at DATETIME, -- denormalised
     released_lock_at DATETIME, -- denormalised
+    waiting_since DATETIME,
     timeout INTEGER, -- denormalised
     priority INTEGER NOT NULL DEFAULT 0, -- denormalised
     job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,

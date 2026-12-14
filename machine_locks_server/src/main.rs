@@ -8,18 +8,23 @@ use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::Result;
 use axum::{http::StatusCode, middleware::from_fn_with_state, response::IntoResponse};
+use chrono::Utc;
 use common::Job;
-use log::{error, info};
+use log::{LevelFilter, error, info};
 use openidconnect::{
     ClientId, IssuerUrl, JsonWebKeySetUrl,
     core::{CoreJsonWebKey, CoreJsonWebKeySet},
     reqwest::redirect::Policy,
 };
-use sqlx::{SqlitePool, migrate, query, query_as, sqlite::SqliteConnectOptions};
+use sqlx::{
+    ConnectOptions, QueryBuilder, SqlitePool, migrate, query, query_as,
+    sqlite::SqliteConnectOptions,
+};
 use tokio::{net::TcpListener, sync::broadcast};
 
 use crate::routes::router;
@@ -57,8 +62,9 @@ impl AppState {
     async fn query_current_job(&self, machine_id: i64) -> AppResult<Option<Job>> {
         query_as!(
             Job,
-            "SELECT * from jobs
-            WHERE released_lock_at IS NULL AND machine_id = ? AND acquired_lock_at IS NOT NULL
+            "SELECT jobs.* FROM jobs
+            JOIN tickets ON tickets.job_id = jobs.id
+            WHERE tickets.released_lock_at IS NULL AND tickets.machine_id = ? AND tickets.acquired_lock_at IS NOT NULL
             LIMIT 1",
             machine_id
         )
@@ -69,43 +75,98 @@ impl AppState {
 
     /// Releases any expired lock. This is idempotent: it is safe to call it
     /// arbitrarily many times.
-    async fn release_expired_lock(&self, machine_id: i64) -> AppResult<()> {
-        query!(
-            "UPDATE jobs SET
-                released_lock_at = CURRENT_TIMESTAMP
+    /// Returns machine IDs of released locks
+    async fn release_expired_lock(&self) -> AppResult<Vec<i64>> {
+        let now = Utc::now().naive_utc();
+        let mut tx = self.db.begin().await?;
+
+        // release tickets
+        let tickets = query!(
+            "UPDATE tickets SET
+                released_lock_at = ?1
                 WHERE released_lock_at IS NULL
-                AND machine_id = ?
                 AND acquired_lock_at IS NOT NULL
-                AND CURRENT_TIMESTAMP > datetime(acquired_lock_at, timeout || ' seconds')",
-            &machine_id
+                AND ?1 > datetime(acquired_lock_at, timeout || ' seconds')
+            RETURNING tickets.machine_id",
+            now,
         )
-        .execute(&self.db)
-        .await
-        .map(|_| ())
-        .map_err(Into::into)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        // release jobs referencing released tickets
+        query!(
+            // release job if there is no ticket where not released
+            "UPDATE jobs SET released_lock_at = ? WHERE jobs.released_lock_at IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM tickets WHERE
+                        tickets.job_id = jobs.id
+                        AND tickets.released_lock_at IS NULL
+            )",
+            now
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(tickets.iter().map(|r| r.machine_id).collect())
     }
 
     /// Atomically advances the queue
     async fn advance_queue(&self, machine_id: i64) -> AppResult<()> {
+        let now = Utc::now().naive_utc();
+        let mut tx = self.db.begin().await?;
+
+        // set tickets at front of this machine's queue to waiting
         query!(
-            "UPDATE jobs SET
-            acquired_lock_at = CURRENT_TIMESTAMP
+            "UPDATE tickets SET
+            waiting_since = ?1
             WHERE id = ( -- next row to acquire
-                SELECT id from jobs
-                WHERE acquired_lock_at IS NULL AND machine_id = ?1
-                ORDER BY priority DESC, created_at ASC
+                SELECT id from tickets
+                WHERE acquired_lock_at IS NULL AND machine_id = ?2
+                    AND waiting_since IS NULL
+                ORDER BY priority DESC, job_id ASC
                 LIMIT 1
             ) AND NOT EXISTS ( -- no job currently holds lock
-                SELECT 1 FROM jobs
-                WHERE released_lock_at IS NULL AND machine_id = ?1
+                SELECT 1 FROM tickets
+                WHERE released_lock_at IS NULL AND machine_id = ?2
                 AND acquired_lock_at IS NOT NULL
             )",
+            now,
             &machine_id
         )
-        .execute(&self.db)
-        .await
-        .map(|_| ())
-        .map_err(Into::into)
+        .execute(&mut *tx)
+        .await?;
+
+        // acquire a job only if all tickets for that job are in waiting state.
+        let jobs = query!(
+            // acquire job if there is no ticket where not waiting
+            "UPDATE jobs SET acquired_lock_at = ? WHERE jobs.acquired_lock_at IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM tickets WHERE
+                        tickets.job_id = jobs.id
+                        AND tickets.waiting_since IS NULL
+            )
+            RETURNING jobs.id",
+            now
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+
+        // set tickets belonging to acquired jobs to acquired
+        let mut query_builder = QueryBuilder::new("UPDATE tickets SET acquired_lock_at = ");
+        query_builder
+            .push_bind(now)
+            .push(" WHERE tickets.job_id IN (");
+
+        let mut separated = query_builder.separated(", ");
+        for job in jobs {
+            separated.push_bind(job.id);
+        }
+        separated.push_unseparated(") ");
+        query_builder.build().execute(&mut *tx).await?;
+
+        tx.commit().await.map(|_| ()).map_err(Into::into)
     }
 
     async fn validate_machine_available(&self, machine_id: i64) -> AppResult<()> {
@@ -126,8 +187,9 @@ async fn main() -> Result<()> {
     env_logger::init();
 
     // Initialise db
-    let options =
-        SqliteConnectOptions::from_str(&dotenvy::var("DATABASE_URL")?)?.create_if_missing(true);
+    let options = SqliteConnectOptions::from_str(&dotenvy::var("DATABASE_URL")?)?
+        .log_slow_statements(LevelFilter::Warn, Duration::from_millis(100))
+        .create_if_missing(true);
     let pool = SqlitePool::connect_with(options).await?;
     migrate!().run(&pool).await?;
 
