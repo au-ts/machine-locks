@@ -5,7 +5,7 @@ mod auth;
 
 use std::{collections::HashMap, env, path::PathBuf, process::exit, thread::sleep, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use chrono::NaiveDateTime;
 use clap::{Parser, Subcommand};
 use common::{
@@ -74,10 +74,11 @@ enum SemCommands {
         /// Whether to show as a live updating queue (ignored in JSON mode), specify a value for poll period in seconds
         poll: Option<u64>,
     },
-    /// Acquire the lock for the specified machine
+    /// Acquire the locks for the specified machines
     Acquire {
-        /// The machine name
-        machine: String,
+        /// The machine names
+        #[arg(required = true, num_args=1..)]
+        machines: Vec<String>,
         #[arg(long)]
         /// Optional job name
         job_name: Option<String>,
@@ -97,13 +98,7 @@ enum SemCommands {
         num_retries: Option<u32>,
     },
     /// Release the lock for the specified machine
-    Release {
-        /// The machine name
-        machine: String,
-        #[arg(short, long)]
-        /// Release the lock, even if you do not currently own it
-        force: bool,
-    },
+    Release { id: i64 },
     /// Cancel a job before it executes
     Cancel { id: i64 },
 }
@@ -204,7 +199,7 @@ impl ApiClient {
 
     pub fn acquire(
         &self,
-        machine_id: i64,
+        machine_ids: Vec<i64>,
         job_name: Option<&str>,
         priority: Option<i64>,
         no_timeout: bool,
@@ -212,9 +207,11 @@ impl ApiClient {
         num_retries: Option<u32>,
     ) -> Result<Job> {
         let mut payload = json!({
-            "machine_id": machine_id,
-            "job_name": job_name,
-            "priority": priority.unwrap_or_default()
+            "job": {
+                "job_name": job_name,
+                "priority": priority.unwrap_or_default()
+            },
+            "machines": machine_ids,
         });
 
         match timeout {
@@ -284,28 +281,12 @@ impl ApiClient {
         result
     }
 
-    pub fn release(&self, machine_id: i64, force: bool) -> Result<()> {
-        let jobs = self.get_machine_jobs(machine_id)?;
-
-        match jobs.first() {
-            Some(active_job) if active_job.acquired_lock_at.is_some() => {
-                if force
-                    || active_job.owner
-                        == (self.auth_state.as_ref().and_then(|s| s.username().ok()))
-                            .ok_or(anyhow!("No auth state and --force not supplied"))?
-                {
-                    // This is not a race: the specific job ID is specified and releasing is idempotent
-                    self.post(&format!("jobs/{}/release", active_job.id))?
-                        .send()?
-                        .error_for_status()?;
-                } else {
-                    bail!("Will not release job you do not own, use --force to force release.")
-                }
-            }
-            _ => bail!("No active job to release"),
-        }
-
-        Ok(())
+    pub fn release(&self, job_id: i64) -> Result<()> {
+        self.post(&format!("jobs/{}/release", job_id))?
+            .send()?
+            .error_for_status()
+            .map(|_| ())
+            .map_err(Into::into)
     }
 
     pub fn get_machines(&self) -> Result<Vec<Machine>> {
@@ -459,16 +440,18 @@ fn sem_commands(client: &ApiClient, command: SemCommands) -> Result<()> {
         }
 
         SemCommands::Acquire {
-            machine,
+            machines,
             job_name,
             priority,
             no_timeout,
             timeout,
             num_retries,
         } => {
-            let machine = client.get_machine_by_name(&machine)?;
             let job = client.acquire(
-                machine.id,
+                machines
+                    .iter()
+                    .map(|machine| client.get_machine_by_name(machine).map(|m| m.id))
+                    .collect::<Result<Vec<_>, _>>()?,
                 job_name.as_deref(),
                 priority,
                 no_timeout,
@@ -478,9 +461,8 @@ fn sem_commands(client: &ApiClient, command: SemCommands) -> Result<()> {
             dump_json(&job)?;
         }
 
-        SemCommands::Release { machine, force } => {
-            let machine = client.get_machine_by_name(&machine)?;
-            client.release(machine.id, force)?;
+        SemCommands::Release { id } => {
+            client.release(id)?;
         }
         SemCommands::Cancel { id } => {
             client.cancel(id)?;
