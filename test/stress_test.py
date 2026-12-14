@@ -16,6 +16,7 @@ The following invariants are tested by validating the event list:
 import argparse
 import os
 import random
+import re
 import subprocess
 import threading
 from collections import deque
@@ -95,7 +96,7 @@ class Client:
                 blocking=False,
             )
             for line in process.stdout:
-                if "job created" in line.lower():
+                if match := re.search(r"Job created, id (\d+)", line):
                     EVENTS.append(JobCreated(jobname))
                     break
 
@@ -109,17 +110,15 @@ class Client:
                     stderr=stderr,
                 )
             EVENTS.append(JobAcquired(jobname))
-        return process
+        return match.group(1), process
 
-    def release_lock(self):
+    def release_lock(self, id):
         # Append the release event *before* the command.
         # This is sound because at the moment the client invokes the command
         # it is done with the lock. We need to do this because the waiting client
         # could be notified before the release.
         EVENTS.append(JobReleased())
-        self.spawn(
-            ["sem", "release", "--force", "machine"]
-        )  # need to force because no auth to check the user
+        self.spawn(["sem", "release", id])
 
 
 def jitter():
@@ -146,13 +145,13 @@ def spawn_server(server: str | None, port: int):
 
 def test(client: Client):
     # Pre-acquiring to ensure that the subsequent job can be cancelled
-    client.acquire_lock(uuid4().hex)
+    id, _ = client.acquire_lock(uuid4().hex)
     jitter()
 
     if random.random() < 0.1:
         # Test that can cancel another job
         name = uuid4().hex
-        task = client.acquire_lock(name, blocking=False)
+        _, task = client.acquire_lock(name, blocking=False)
         assert task is not None  # satisfy type checker
         jitter()
 
@@ -160,7 +159,7 @@ def test(client: Client):
         EVENTS.append(JobCancelled(name))
         jitter()
 
-    client.release_lock()
+    client.release_lock(id)
 
 
 def worker(client: Client, n: int, worker_id: int):

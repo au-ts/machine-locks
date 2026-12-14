@@ -78,7 +78,7 @@ impl AppState {
     /// and broadcasting the release.
     async fn release_expired_locks(&self) -> AppResult<()> {
         let now = Utc::now().naive_utc();
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
 
         // release tickets
         let tickets = query!(
@@ -86,7 +86,7 @@ impl AppState {
                 released_lock_at = ?1
                 WHERE released_lock_at IS NULL
                 AND acquired_lock_at IS NOT NULL
-                AND ?1 > datetime(acquired_lock_at, timeout || ' seconds')
+                AND datetime(?1) > datetime(acquired_lock_at, timeout || ' seconds')
             RETURNING tickets.machine_id",
             now,
         )
@@ -118,7 +118,7 @@ impl AppState {
     /// Atomically advances the queue
     async fn advance_queue(&self, machine_id: i64) -> AppResult<()> {
         let now = Utc::now().naive_utc();
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
 
         // set tickets at front of this machine's queue to waiting
         query!(
@@ -127,13 +127,13 @@ impl AppState {
             WHERE id = ( -- next row to acquire
                 SELECT id from tickets
                 WHERE acquired_lock_at IS NULL AND machine_id = ?2
-                    AND waiting_since IS NULL
+                    AND waiting_since IS NULL AND released_lock_at IS NULL
                 ORDER BY priority DESC, job_id ASC
                 LIMIT 1
             ) AND NOT EXISTS ( -- no job currently holds lock
                 SELECT 1 FROM tickets
                 WHERE released_lock_at IS NULL AND machine_id = ?2
-                AND acquired_lock_at IS NOT NULL
+                AND (acquired_lock_at IS NOT NULL OR waiting_since IS NOT NULL)
             )",
             now,
             &machine_id
@@ -157,17 +157,19 @@ impl AppState {
         .await?;
 
         // set tickets belonging to acquired jobs to acquired
-        let mut query_builder = QueryBuilder::new("UPDATE tickets SET acquired_lock_at = ");
-        query_builder
-            .push_bind(now)
-            .push(" WHERE tickets.job_id IN (");
+        if !jobs.is_empty() {
+            let mut query_builder = QueryBuilder::new("UPDATE tickets SET acquired_lock_at = ");
+            query_builder
+                .push_bind(now)
+                .push(" WHERE tickets.job_id IN (");
 
-        let mut separated = query_builder.separated(", ");
-        for job in jobs {
-            separated.push_bind(job.id);
+            let mut separated = query_builder.separated(", ");
+            for job in jobs {
+                separated.push_bind(job.id);
+            }
+            separated.push_unseparated(") ");
+            query_builder.build().execute(&mut *tx).await?;
         }
-        separated.push_unseparated(") ");
-        query_builder.build().execute(&mut *tx).await?;
 
         tx.commit().await.map(|_| ()).map_err(Into::into)
     }

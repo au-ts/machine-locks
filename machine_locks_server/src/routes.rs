@@ -271,7 +271,7 @@ async fn release_job(
     State(state): State<AppState>,
     Path((id,)): Path<(i64,)>,
 ) -> AppResult<impl IntoResponse> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
 
     let now = Utc::now().naive_utc();
     let job = query_as!(

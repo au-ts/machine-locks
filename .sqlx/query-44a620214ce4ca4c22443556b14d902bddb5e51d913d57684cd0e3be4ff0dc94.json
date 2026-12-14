@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE tickets SET\n                released_lock_at = ?1\n                WHERE released_lock_at IS NULL\n                AND acquired_lock_at IS NOT NULL\n                AND ?1 > datetime(acquired_lock_at, timeout || ' seconds')\n            RETURNING tickets.machine_id",
+  "query": "UPDATE tickets SET\n                released_lock_at = ?1\n                WHERE released_lock_at IS NULL\n                AND acquired_lock_at IS NOT NULL\n                AND datetime(?1) > datetime(acquired_lock_at, timeout || ' seconds')\n            RETURNING tickets.machine_id",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "96523e707d9d3647c274ccca6668867a99dee3911d0cd96b52c6c11a3d139474"
+  "hash": "44a620214ce4ca4c22443556b14d902bddb5e51d913d57684cd0e3be4ff0dc94"
 }
