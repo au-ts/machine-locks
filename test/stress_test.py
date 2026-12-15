@@ -22,13 +22,12 @@ import threading
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from pprint import pprint
 from tempfile import NamedTemporaryFile
 from time import sleep
 from uuid import uuid4
 
-# We must create the jobs within mutual exclusion
-# because we do not know the order the server sees these events
+# We must create the jobs within mutual exclusion because we do not know the
+# order the server sees their creation
 create_lock = threading.Lock()
 
 
@@ -57,7 +56,7 @@ class JobReleased:
 
 Event = JobCreated | JobCancelled | JobAcquired | JobReleased
 
-EVENTS: list[Event] = []
+EVENTS: list[list[Event]] = []
 
 
 class Client:
@@ -88,16 +87,24 @@ class Client:
                 text=True,
             )
 
-    def acquire_lock(self, jobname: str, blocking=True):
+    def acquire_lock(self, jobname: str, machines: list[int], blocking=True):
         """Spawns a subcommand to acquire a lock"""
         with create_lock:
             process = self.spawn(
-                ["sem", "acquire", "--job-name", jobname, "machine"],
+                [
+                    "sem",
+                    "acquire",
+                    "--job-name",
+                    jobname,
+                    *(f"machine{machine}" for machine in machines),
+                ],
                 blocking=False,
             )
+
             for line in process.stdout:
                 if match := re.search(r"Job created, id (\d+)", line):
-                    EVENTS.append(JobCreated(jobname))
+                    for machine in machines:
+                        EVENTS[machine].append(JobCreated(jobname))
                     break
 
         if blocking:
@@ -110,15 +117,21 @@ class Client:
                     output=stdout,
                     stderr=stderr,
                 )
-            EVENTS.append(JobAcquired(jobname))
+            for machine in machines:
+                EVENTS[machine].append(JobAcquired(jobname))
         return match.group(1), process
 
-    def release_lock(self, id):
+    def release_lock(
+        self,
+        id,
+        machines: list[int],
+    ):
         # Append the release event *before* the command.
         # This is sound because at the moment the client invokes the command
         # it is done with the lock. We need to do this because the waiting client
         # could be notified before the release.
-        EVENTS.append(JobReleased())
+        for machine in machines:
+            EVENTS[machine].append(JobReleased())
         self.spawn(["sem", "release", id])
 
 
@@ -144,35 +157,53 @@ def spawn_server(server: str | None, port: int):
     )
 
 
-def test(client: Client):
+def random_machines(num_machines: int):
+    while (
+        len(
+            machines := [i for i in range(num_machines) if random.choice((True, False))]
+        )
+        == 0
+    ):
+        pass
+
+    return machines
+
+
+def test(client: Client, num_machines: int):
     # Pre-acquiring to ensure that the subsequent job can be cancelled
-    id, _ = client.acquire_lock(uuid4().hex)
+    outer_machines = random_machines(num_machines)
+    id, _ = client.acquire_lock(uuid4().hex, outer_machines)
     jitter()
 
-    if random.random() < 0.1:
-        # Test that can cancel another job
+    # Sometimes test that can cancel another job
+    if random.random() < 0.3:
+        inner_machines = list(
+            set(random_machines(num_machines)).union(set(outer_machines))
+        )
+
         name = uuid4().hex
-        _, task = client.acquire_lock(name, blocking=False)
+        _, task = client.acquire_lock(name, inner_machines, blocking=False)
         assert task is not None  # satisfy type checker
         jitter()
 
         task.terminate()
-        EVENTS.append(JobCancelled(name))
+        for machine in inner_machines:
+            EVENTS[machine].append(JobCancelled(name))
         jitter()
 
-    client.release_lock(id)
+    client.release_lock(id, outer_machines)
 
 
-def worker(client: Client, n: int, worker_id: int):
+def worker(client: Client, n: int, num_machines: int, worker_id: int):
     for i in range(n):
         print(f"Worker {worker_id}: Iteration {i}")
-        test(client)
+        test(client, num_machines)
 
 
-def init_server(client: Client):
+def init_server(client: Client, num_machines: int):
     with NamedTemporaryFile(delete_on_close=False) as f:
         f.write(
-            b"name\n" + b"machine",
+            b"name\n" + "\n".join(f"machine{i}" for i in range(num_machines)).encode(),
         )
         f.close()
         client.spawn(["machines", "import-tsv", f.name])
@@ -247,17 +278,24 @@ if __name__ == "__main__":
     parser.add_argument("--client-path", help="Path to the client binary")
     parser.add_argument(
         "-w",
-        "--num-worker",
+        "--num-workers",
         help="Number of concurrent workers",
         type=int,
         default=os.cpu_count(),
     )
     parser.add_argument(
         "-i",
-        "--num-iter",
+        "--num-iters",
         help="Number of iterations in each worker",
         type=int,
         default=100,
+    )
+    parser.add_argument(
+        "-m",
+        "--num-machines",
+        help="Number of machines to test with",
+        type=int,
+        default=10,
     )
 
     args = parser.parse_args()
@@ -265,12 +303,15 @@ if __name__ == "__main__":
     server = spawn_server(args.server_path, port)
     sleep(1)  # wait for server to spawn
 
+    EVENTS += ([] for _ in range(args.num_machines))
     client = Client(args.client_path, port)
-    init_server(client)
+    init_server(client, args.num_machines)
 
     threads = [
-        threading.Thread(target=worker, args=(client, args.num_iter, i))
-        for i in range(args.num_worker)
+        threading.Thread(
+            target=worker, args=(client, args.num_iters, args.num_machines, i)
+        )
+        for i in range(args.num_workers)
     ]
 
     for thread in threads:
@@ -282,8 +323,9 @@ if __name__ == "__main__":
     # By virtue of having completed the test, we have validated the forward progress invariant
     print("Completed. Validating events...")
 
-    pprint(EVENTS)
-    validate_events(EVENTS)
+    print(EVENTS)
+    for machine in EVENTS:
+        validate_events(machine)
     print("Passed.")
 
     server.terminate()
