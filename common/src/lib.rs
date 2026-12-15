@@ -59,6 +59,13 @@ pub fn default_timeout() -> Option<i64> {
     )
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct JobInfo {
+    pub job: Job,
+    /// Machine IDs to run the job on
+    pub machines: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Tabled)]
 pub struct Job {
     #[serde(default)]
@@ -78,7 +85,6 @@ pub struct Job {
     pub job_name: Option<String>,
     #[serde(default)]
     pub owner: String,
-    pub machine_id: i64,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]

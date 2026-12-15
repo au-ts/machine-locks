@@ -90,17 +90,6 @@
             "name": "owner"
           }
         }
-      },
-      {
-        "name": "machine_id",
-        "ordinal": 8,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "jobs",
-            "name": "machine_id"
-          }
-        }
       }
     ],
     "parameters": {
@@ -114,7 +103,6 @@
       true,
       false,
       true,
-      false,
       false
     ]
   },
