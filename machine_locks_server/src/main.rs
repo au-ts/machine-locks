@@ -21,7 +21,8 @@ use openidconnect::{
     reqwest::redirect::Policy,
 };
 use sqlx::{
-    ConnectOptions, QueryBuilder, SqlitePool, migrate, query, sqlite::SqliteConnectOptions,
+    ConnectOptions, Executor, QueryBuilder, Sqlite, SqlitePool, migrate, query,
+    sqlite::SqliteConnectOptions,
 };
 use tokio::{net::TcpListener, sync::broadcast};
 
@@ -174,12 +175,15 @@ impl AppState {
         tx.commit().await.map(|_| ()).map_err(Into::into)
     }
 
-    async fn validate_machine_available(&self, machine_id: i64) -> AppResult<()> {
+    async fn validate_machine_available<'c, E>(&self, machine_id: i64, tx: E) -> AppResult<()>
+    where
+        E: Executor<'c, Database = Sqlite>,
+    {
         query!(
             "SELECT available FROM machines WHERE id = ? AND available = TRUE",
             machine_id
         )
-        .fetch_one(&self.db)
+        .fetch_one(tx)
         .await
         .map(|_| ())
         .map_err(|_| AppError(StatusCode::NOT_FOUND))

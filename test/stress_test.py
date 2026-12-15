@@ -103,6 +103,7 @@ class Client:
         if blocking:
             stdout, stderr = process.communicate()
             if process.returncode != 0:
+                print(stderr)
                 raise subprocess.CalledProcessError(
                     returncode=process.returncode,
                     cmd=process.args,

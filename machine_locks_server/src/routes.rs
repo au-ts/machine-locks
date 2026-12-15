@@ -216,9 +216,11 @@ async fn create_job(
         "default"
     };
 
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+
     for machine in &job_info.machines {
         state
-            .validate_machine_available(*machine)
+            .validate_machine_available(*machine, &mut *tx)
             .await
             .map_err(|_| AppError(StatusCode::NOT_FOUND))?;
     }
@@ -232,10 +234,13 @@ async fn create_job(
         job_info.job.job_name,
         owner,
     )
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
-    // Tickets for each machine
+    // Tickets for each machine.
+    // Should be created in the same transaction as the job or
+    // else the job could get released as all of the 0 tickets would
+    // be considered released.
     let mut query_builder =
         QueryBuilder::new("INSERT INTO tickets (timeout, priority, job_id, machine_id) ");
 
@@ -246,7 +251,9 @@ async fn create_job(
             .push_bind(machine);
     });
 
-    query_builder.build().execute(&state.db).await?;
+    query_builder.build().execute(&mut *tx).await?;
+
+    tx.commit().await?;
 
     Ok(Json(json!({
         "id": job.id
@@ -333,7 +340,7 @@ async fn poll_job(
             // Cancel job immediately if any of the machines was marked as unavailable
             for ticket in &tickets {
                 if state
-                    .validate_machine_available(ticket.machine_id)
+                    .validate_machine_available(ticket.machine_id, &state.db)
                     .await
                     .is_err()
                 {
