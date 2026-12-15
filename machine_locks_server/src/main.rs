@@ -22,7 +22,7 @@ use openidconnect::{
 };
 use sqlx::{
     ConnectOptions, Executor, QueryBuilder, Sqlite, SqlitePool, migrate, query,
-    sqlite::SqliteConnectOptions,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
 };
 use tokio::{net::TcpListener, sync::broadcast};
 
@@ -198,6 +198,8 @@ async fn main() -> Result<()> {
     // Initialise db
     let options = SqliteConnectOptions::from_str(&dotenvy::var("DATABASE_URL")?)?
         .log_slow_statements(LevelFilter::Warn, Duration::from_millis(100))
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
         .create_if_missing(true);
     let pool = SqlitePool::connect_with(options).await?;
     migrate!().run(&pool).await?;
