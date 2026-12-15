@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        SELECT m.* FROM machines m\n        JOIN jobs j ON m.id = j.machine_id\n        WHERE j.released_lock_at IS NULL\n            AND acquired_lock_at IS NOT NULL\n        GROUP BY m.id\n    ",
+  "query": "\n        SELECT m.* FROM machines m\n        JOIN tickets t ON m.id = t.machine_id\n        WHERE t.released_lock_at IS NULL\n            AND t.acquired_lock_at IS NOT NULL\n        GROUP BY m.id\n    ",
   "describe": {
     "columns": [
       {
@@ -214,5 +214,5 @@
       false
     ]
   },
-  "hash": "19aa53b783165734cddb15e89f6dc26e82a5787f8257f15b0ec99e02be8fe433"
+  "hash": "c94ad29e852c7343736637b0e032bb2460d0b27a25403a7aa16b43b352f620b4"
 }

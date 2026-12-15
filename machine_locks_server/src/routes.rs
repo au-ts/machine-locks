@@ -31,12 +31,14 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post},
 };
+use chrono::Utc;
+use futures::future::select_all;
 use serde_json::json;
-use sqlx::{query, query_as};
+use sqlx::{QueryBuilder, query, query_as};
 use tokio::time::timeout;
 
 use crate::{AppError, AppResult, AppState, auth::AuthContext};
-use common::{Job, Machine, PollStatus};
+use common::{Job, JobInfo, Machine, PollStatus};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -80,15 +82,18 @@ async fn get_machine_jobs(
     State(state): State<AppState>,
     Path((id,)): Path<(i64,)>,
 ) -> AppResult<impl IntoResponse> {
-    state.release_expired_lock(id).await?;
-    state.advance_queue(id).await?;
+    // Don't send stale data to client
+    state.release_expired_locks().await?;
+
     Ok(Json(
         query_as!(
             Job,
             "
-        SELECT * FROM jobs
-        WHERE machine_id = ? AND released_lock_at IS NULL
-        ORDER BY priority DESC, created_at ASC
+        SELECT jobs.* FROM jobs
+        JOIN tickets ON tickets.job_id = jobs.id
+        WHERE tickets.machine_id = ? AND tickets.released_lock_at IS NULL
+        GROUP BY jobs.id
+        ORDER BY priority DESC, jobs.id ASC
     ",
             id
         )
@@ -116,9 +121,9 @@ async fn get_locked_machines(State(state): State<AppState>) -> AppResult<impl In
             Machine,
             "
         SELECT m.* FROM machines m
-        JOIN jobs j ON m.id = j.machine_id
-        WHERE j.released_lock_at IS NULL
-            AND acquired_lock_at IS NOT NULL
+        JOIN tickets t ON m.id = t.machine_id
+        WHERE t.released_lock_at IS NULL
+            AND t.acquired_lock_at IS NOT NULL
         GROUP BY m.id
     "
         )
@@ -196,8 +201,12 @@ async fn get_jobs(State(state): State<AppState>) -> AppResult<impl IntoResponse>
 async fn create_job(
     State(state): State<AppState>,
     ctx: Option<Extension<AuthContext>>,
-    Json(job): Json<Job>,
+    Json(job_info): Json<JobInfo>,
 ) -> AppResult<impl IntoResponse> {
+    if job_info.machines.is_empty() {
+        return Err(AppError(StatusCode::BAD_REQUEST));
+    }
+    // This is only None when the server has authentication disabled
     let owner = if let Some(Extension(AuthContext(claims))) = ctx {
         &claims
             .preferred_username()
@@ -207,23 +216,44 @@ async fn create_job(
         "default"
     };
 
-    state
-        .validate_machine_available(job.machine_id)
-        .await
-        .map_err(|_| AppError(StatusCode::NOT_FOUND))?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+
+    for machine in &job_info.machines {
+        state
+            .validate_machine_available(*machine, &mut *tx)
+            .await
+            .map_err(|_| AppError(StatusCode::NOT_FOUND))?;
+    }
 
     let job = query!(
-        "INSERT INTO jobs (timeout, priority, job_name, owner, machine_id) VALUES
-        (?, ?, ?, ?, ?)
+        "INSERT INTO jobs (timeout, priority, job_name, owner) VALUES
+        (?, ?, ?, ?)
         RETURNING id",
-        job.timeout,
-        job.priority,
-        job.job_name,
+        job_info.job.timeout,
+        job_info.job.priority,
+        job_info.job.job_name,
         owner,
-        job.machine_id
     )
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+
+    // Tickets for each machine.
+    // Should be created in the same transaction as the job or
+    // else the job could get released as all of the 0 tickets would
+    // be considered released.
+    let mut query_builder =
+        QueryBuilder::new("INSERT INTO tickets (timeout, priority, job_id, machine_id) ");
+
+    query_builder.push_values(job_info.machines.iter(), |mut b, machine| {
+        b.push_bind(job_info.job.timeout)
+            .push_bind(job_info.job.priority)
+            .push_bind(job.id)
+            .push_bind(machine);
+    });
+
+    query_builder.build().execute(&mut *tx).await?;
+
+    tx.commit().await?;
 
     Ok(Json(json!({
         "id": job.id
@@ -248,27 +278,46 @@ async fn release_job(
     State(state): State<AppState>,
     Path((id,)): Path<(i64,)>,
 ) -> AppResult<impl IntoResponse> {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+
+    let now = Utc::now().naive_utc();
     let job = query_as!(
         Job,
-        "UPDATE jobs SET
-            released_lock_at = CURRENT_TIMESTAMP
+        "UPDATE jobs
+            SET released_lock_at = ?
         WHERE id = ?
         RETURNING id as \"id!\",
-            created_at,
-            acquired_lock_at,
-            released_lock_at,
-            timeout,
-            priority,
-            job_name,
-            owner,
-            machine_id",
+                    created_at,
+                    acquired_lock_at,
+                    released_lock_at,
+                    timeout,
+                    priority,
+                    job_name,
+                    owner",
+        now,
         id
     )
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
-    let sender = state.get_or_create_sender(job.machine_id);
-    let _ = sender.send(()); // Sending may fail if there are no listeners on the channel, that is OK
+    let tickets = query!(
+        "UPDATE tickets
+            SET released_lock_at = ?
+            WHERE job_id = ?
+            RETURNING machine_id
+        ",
+        now,
+        id
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    state
+        .advance_released_machines(tickets.iter().map(|ticket| ticket.machine_id))
+        .await?;
+
     Ok(Json(job))
 }
 
@@ -284,36 +333,37 @@ async fn poll_job(
                 .unwrap_or(30),
         ),
         async {
-            let job = query_as!(Job, "SELECT * FROM jobs WHERE id = ?", id)
-                .fetch_one(&state.db)
-                .await
-                .map_err(|_| AppError(StatusCode::NOT_FOUND))?;
+            let tickets = query!("SELECT machine_id FROM tickets WHERE job_id = ?", id)
+                .fetch_all(&state.db)
+                .await?;
 
-            // Cancel job immediately if machines was marked as unavailable
-            if state
-                .validate_machine_available(job.machine_id)
-                .await
-                .is_err()
-            {
-                query!("DELETE FROM jobs WHERE id = ?", id)
-                    .execute(&state.db)
-                    .await?;
-                return Err(AppError(StatusCode::NOT_FOUND));
+            // Cancel job immediately if any of the machines was marked as unavailable
+            for ticket in &tickets {
+                if state
+                    .validate_machine_available(ticket.machine_id, &state.db)
+                    .await
+                    .is_err()
+                {
+                    query!("DELETE FROM jobs WHERE id = ?", id)
+                        .execute(&state.db)
+                        .await?;
+                    return Err(AppError(StatusCode::NOT_FOUND));
+                }
             }
 
-            let mut receiver = state.get_or_create_sender(job.machine_id).subscribe();
+            // Manually advance queue once at the start, rest is handled by
+            // releasing expired locks.
+            for ticket in &tickets {
+                state.advance_queue(ticket.machine_id).await?;
+            }
+
+            let mut receivers: Vec<_> = tickets
+                .iter()
+                .map(|ticket| state.get_or_create_sender(ticket.machine_id).subscribe())
+                .collect();
 
             loop {
-                state.release_expired_lock(job.machine_id).await?;
-                state.advance_queue(job.machine_id).await?;
-
-                let current_job = state.query_current_job(job.machine_id).await?;
-
-                if let Some(job) = current_job
-                    && job.id == id
-                {
-                    return Ok(Json(PollStatus::JobReady(job)));
-                }
+                state.release_expired_locks().await?;
 
                 let job = query_as!(Job, "SELECT * FROM jobs WHERE id = ?", id)
                     .fetch_one(&state.db)
@@ -324,7 +374,17 @@ async fn poll_job(
                     return Ok(Json(PollStatus::JobTimedOut(job)));
                 }
 
-                receiver.recv().await?;
+                if job.acquired_lock_at.is_some() {
+                    return Ok(Json(PollStatus::JobReady(job)));
+                }
+
+                select_all(
+                    receivers
+                        .iter_mut()
+                        .map(|receiver| Box::pin(receiver.recv())),
+                )
+                .await
+                .0?;
             }
         },
     )

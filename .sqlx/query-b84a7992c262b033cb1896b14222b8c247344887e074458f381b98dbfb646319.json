@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tickets SET\n            waiting_since = ?1\n            WHERE id = ( -- next row to acquire\n                SELECT id from tickets\n                WHERE acquired_lock_at IS NULL AND machine_id = ?2\n                    AND waiting_since IS NULL AND released_lock_at IS NULL\n                ORDER BY priority DESC, job_id ASC\n                LIMIT 1\n            ) AND NOT EXISTS ( -- no job currently holds lock\n                SELECT 1 FROM tickets\n                WHERE released_lock_at IS NULL AND machine_id = ?2\n                AND (acquired_lock_at IS NOT NULL OR waiting_since IS NOT NULL)\n            )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "b84a7992c262b033cb1896b14222b8c247344887e074458f381b98dbfb646319"
+}
