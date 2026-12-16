@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs SET released_lock_at = ? WHERE jobs.released_lock_at IS NULL\n                AND NOT EXISTS (\n                    SELECT 1 FROM tickets WHERE\n                        tickets.job_id = jobs.id\n                        AND tickets.released_lock_at IS NULL\n            )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "294d775e37c91abf31798256cb41c9b12dc9ee844a910a4fde0d90999fe45be0"
+}
