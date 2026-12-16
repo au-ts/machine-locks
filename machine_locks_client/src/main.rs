@@ -216,10 +216,10 @@ impl ApiClient {
 
         match timeout {
             _ if no_timeout => {
-                payload["timeout"] = json!(null);
+                payload["job"]["timeout"] = json!(null);
             }
             Some(timeout) => {
-                payload["timeout"] = json!(timeout);
+                payload["job"]["timeout"] = json!(timeout);
             }
             None => {}
         }
