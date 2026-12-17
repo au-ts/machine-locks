@@ -2,6 +2,8 @@
   description = "Server for locking mq.sh and iq.sh.";
 
   inputs = {
+    nix-github-actions.url = "github:nix-community/nix-github-actions";
+    nix-github-actions.inputs.nixpkgs.follows = "nixpkgs";
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
   };
 
@@ -22,6 +24,7 @@
     }) inputs.nixpkgs.legacyPackages;
 
     packages = builtins.mapAttrs (system: pkgs: {
+      githubActions = inputs.nix-github-actions.lib.mkGithubMatrix { checks = inputs.self.packages; };
       server = pkgs.rustPlatform.buildRustPackage {
         pname = "machine-locks-server";
         src = ./.;
