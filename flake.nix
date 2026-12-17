@@ -24,7 +24,14 @@
     }) inputs.nixpkgs.legacyPackages;
 
     packages = builtins.mapAttrs (system: pkgs: {
-      githubActions = inputs.nix-github-actions.lib.mkGithubMatrix { checks = inputs.self.packages; };
+      githubActions = inputs.nix-github-actions.lib.mkGithubMatrix {
+        checks = inputs.nixpkgs.lib.getAttrs [
+          "x86_64-linux"
+          "x86_64-darwin"
+          "aarch64-linux"
+          "aarch64-darwin"
+        ] inputs.self.packages;
+      };
       server = pkgs.rustPlatform.buildRustPackage {
         pname = "machine-locks-server";
         src = ./.;
