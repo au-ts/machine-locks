@@ -1,4 +1,4 @@
-name: Nix Flake actions
+name: Release
 
 on:
   push:
@@ -34,14 +34,14 @@ jobs:
         id: build_client
         shell: bash
         run: |
-            BINARY_NAME=$(cargo build -p machine-locks-client --release --target ${{ matrix.platform.target }} --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable')
-            echo "name=$BINARY_NAME" >> $GITHUB_OUTPUT
+            BINARY_PATH=$(cargo build -p machine-locks-client --release --target ${{ matrix.platform.target }} --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .target.name == "machine-locks-client" and .executable != null) | .executable')
+            echo "path=$BINARY_PATH" >> $GITHUB_OUTPUT
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.build_client.outputs.name }}-${{ matrix.platform.target }}
-          path: target/${{ matrix.platform.target }}/release/${{ steps.binary_name.outputs.name }}
+          name: machine-locks-client-${{ matrix.platform.target }}
+          path: ${{ steps.binary_name.outputs.path }}
   release:
     name: Create Release
     needs: build
