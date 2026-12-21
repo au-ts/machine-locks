@@ -1,37 +1,23 @@
 // SPDX-FileCopyrightText: 2026 UNSW
 //
 // SPDX-License-Identifier: BSD-2-Clause
-use anyhow::Context;
-use anyhow::Result;
-use anyhow::anyhow;
+use anyhow::{Context, Result, anyhow};
 use common::DummyNonce;
 use log::info;
-use openidconnect::AccessToken;
-use openidconnect::AccessTokenHash;
-use openidconnect::EndpointMaybeSet;
-use openidconnect::EndpointNotSet;
-use openidconnect::EndpointSet;
-use openidconnect::OAuth2TokenResponse;
-use openidconnect::RefreshToken;
-use openidconnect::core::CoreIdToken;
-use openidconnect::core::CoreIdTokenClaims;
-use openidconnect::core::CoreTokenResponse;
 use openidconnect::{
-    AdditionalProviderMetadata, AuthType, ClientId, DeviceAuthorizationUrl, IssuerUrl,
-    ProviderMetadata,
+    AccessToken, AccessTokenHash, AdditionalProviderMetadata, AuthType, ClientId,
+    DeviceAuthorizationUrl, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl,
+    OAuth2TokenResponse, ProviderMetadata, RefreshToken,
     core::{
         CoreAuthDisplay, CoreClaimName, CoreClaimType, CoreClient, CoreClientAuthMethod,
-        CoreDeviceAuthorizationResponse, CoreGrantType, CoreJsonWebKey,
-        CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreResponseMode,
-        CoreResponseType, CoreSubjectIdentifierType,
+        CoreDeviceAuthorizationResponse, CoreGrantType, CoreIdToken, CoreIdTokenClaims,
+        CoreJsonWebKey, CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm,
+        CoreResponseMode, CoreResponseType, CoreSubjectIdentifierType, CoreTokenResponse,
     },
 };
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
-use std::env;
-use std::fmt::Debug;
-use std::str::FromStr;
-use std::sync::Arc;
+use std::{env, fmt::Debug, str::FromStr, sync::Arc};
 
 use crate::AuthCommands;
 
