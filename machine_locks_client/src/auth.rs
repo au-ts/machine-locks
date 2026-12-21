@@ -41,7 +41,6 @@ type DeviceProviderMetadata = ProviderMetadata<
     CoreSubjectIdentifierType,
 >;
 
-#[allow(dead_code)]
 pub trait TokenStore: Debug + Send + Sync {
     fn set_access_token(&self, token: &str) -> Result<()>;
     fn set_refresh_token(&self, token: &str) -> Result<()>;
