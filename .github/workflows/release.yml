@@ -41,7 +41,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: machine-locks-client-${{ matrix.platform.target }}
-          path: ${{ steps.binary_name.outputs.path }}
+          path: ${{ steps.build_client.outputs.path }}
   release:
     name: Create Release
     needs: build
