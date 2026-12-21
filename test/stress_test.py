@@ -103,8 +103,9 @@ class Client:
 
             for line in process.stdout:
                 if match := re.search(r"Job created, id (\d+)", line):
+                    timestamp = datetime.now()
                     for machine in machines:
-                        EVENTS[machine].append(JobCreated(jobname))
+                        EVENTS[machine].append(JobCreated(jobname, timestamp))
                     break
 
         if blocking:
@@ -117,8 +118,9 @@ class Client:
                     output=stdout,
                     stderr=stderr,
                 )
+            timestamp = datetime.now()
             for machine in machines:
-                EVENTS[machine].append(JobAcquired(jobname))
+                EVENTS[machine].append(JobAcquired(jobname, timestamp))
         return match.group(1), process
 
     def release_lock(
@@ -130,8 +132,9 @@ class Client:
         # This is sound because at the moment the client invokes the command
         # it is done with the lock. We need to do this because the waiting client
         # could be notified before the release.
+        timestamp = datetime.now()
         for machine in machines:
-            EVENTS[machine].append(JobReleased())
+            EVENTS[machine].append(JobReleased(timestamp))
         self.spawn(["sem", "release", id])
 
 
@@ -142,6 +145,8 @@ def jitter():
 def spawn_server(server: str | None, port: int):
     try:
         os.remove("/tmp/machine-locks-stress-test.db")
+        os.remove("/tmp/machine-locks-stress-test.db-wal")
+        os.remove("/tmp/machine-locks-stress-test.db-shm")
     except FileNotFoundError:
         pass
 
@@ -187,8 +192,9 @@ def test(client: Client, num_machines: int):
         jitter()
 
         task.terminate()
+        timestamp = datetime.now()
         for machine in inner_machines:
-            EVENTS[machine].append(JobCancelled(name))
+            EVENTS[machine].append(JobCancelled(name, timestamp))
         jitter()
 
     client.release_lock(id, outer_machines)
@@ -223,6 +229,8 @@ class IncompleteError(Exception):
 
 
 def validate_events(events: list[Event]):
+    events.sort(key=lambda event: event.timestamp)
+
     exceptions = []
     # Removing an item from deque takes O(N) time, so instead use a set to just
     # skip cancelled elements

@@ -82,9 +82,6 @@ async fn get_machine_jobs(
     State(state): State<AppState>,
     Path((id,)): Path<(i64,)>,
 ) -> AppResult<impl IntoResponse> {
-    // Don't send stale data to client
-    state.release_expired_locks().await?;
-
     Ok(Json(
         query_as!(
             Job,
@@ -351,11 +348,9 @@ async fn poll_job(
                 }
             }
 
-            // Manually advance queue once at the start, rest is handled by
-            // releasing expired locks.
-            for ticket in &tickets {
-                state.advance_queue(ticket.machine_id).await?;
-            }
+            // Eagerly release expired locks to avoid waiting until next cleanup
+            // for this.
+            state.release_expired_locks().await?;
 
             let mut receivers: Vec<_> = tickets
                 .iter()
@@ -363,8 +358,6 @@ async fn poll_job(
                 .collect();
 
             loop {
-                state.release_expired_locks().await?;
-
                 let job = query_as!(Job, "SELECT * FROM jobs WHERE id = ?", id)
                     .fetch_one(&state.db)
                     .await
