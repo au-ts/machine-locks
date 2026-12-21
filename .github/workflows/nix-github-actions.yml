@@ -4,35 +4,60 @@ on:
   push:
     branches: [main]
     paths-ignore: ['**.md']
-    tags: ['*.*.*']
   workflow_dispatch:
 
 jobs:
-  nix-matrix:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
-      - id: set-matrix
-        name: Generate Nix Matrix
-        run: |
-          set -Eeu
-          matrix="$(nix eval --json '.#githubActions.matrix')"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-
-  nix-build:
-    name: ${{ matrix.name }} (${{ matrix.system }})
-    needs: nix-matrix
-    runs-on: ${{ matrix.os }}
+  build:
+    name: Build - ${{ matrix.platform.name }}
+    runs-on: ${{ matrix.platform.os }}
     strategy:
-      matrix: ${{fromJSON(needs.nix-matrix.outputs.matrix)}}
+      matrix:
+        platform:
+          - name: Linux ARM64
+            os: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: Linux x86-64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - name: macOS ARM64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macOS x86-64
+            os: macos-26-intel
+            target: x86_64-apple-darwin
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
-      - run: nix build -L '.#${{ matrix.attr }}'
-      - uses: actions/upload-artifact@v7
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Build client with cargo
+        id: build_client
+        shell: bash
+        run: |
+            BINARY_NAME=$(cargo build -p machine-locks-client --release --target ${{ matrix.platform.target }} --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable')
+            echo "name=$BINARY_NAME" >> $GITHUB_OUTPUT
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: result
-          path: result
+          name: ${{ steps.build_client.outputs.name }}-${{ matrix.platform.target }}
+          path: target/${{ matrix.platform.target }}/release/${{ steps.binary_name.outputs.name }}
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Create release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" ./artifacts/* \
+            --title "Release ${{ github.ref_name }}" \
+            --generate-notes
