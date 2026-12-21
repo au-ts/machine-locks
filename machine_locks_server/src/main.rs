@@ -22,9 +22,9 @@ use openidconnect::{
 };
 use sqlx::{
     ConnectOptions, Executor, QueryBuilder, Sqlite, SqlitePool, migrate, query,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
-use tokio::{net::TcpListener, sync::broadcast};
+use tokio::{net::TcpListener, sync::broadcast, task, time};
 
 use crate::routes::router;
 
@@ -65,8 +65,8 @@ impl AppState {
         &self,
         machines: impl Iterator<Item = i64>,
     ) -> AppResult<()> {
+        self.advance_queue().await?;
         for machine in machines {
-            self.advance_queue(machine).await?;
             // Notify
             let sender = self.get_or_create_sender(machine);
             let _ = sender.send(()); // Sending may fail if there are no listeners on the channel, that is OK
@@ -117,55 +117,35 @@ impl AppState {
     }
 
     /// Atomically advances the queue
-    async fn advance_queue(&self, machine_id: i64) -> AppResult<()> {
+    async fn advance_queue(&self) -> AppResult<()> {
         let now = Utc::now().naive_utc();
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
 
-        // set tickets at front of this machine's queue to waiting
-        query!(
-            "UPDATE tickets SET
-            waiting_since = ?1
-            WHERE id = ( -- next row to acquire
-                SELECT id from tickets
-                WHERE acquired_lock_at IS NULL AND machine_id = ?2
-                    AND waiting_since IS NULL AND released_lock_at IS NULL
-                ORDER BY priority DESC, job_id ASC
-                LIMIT 1
-            ) AND NOT EXISTS ( -- no job currently holds lock
-                SELECT 1 FROM tickets
-                WHERE released_lock_at IS NULL AND machine_id = ?2
-                AND (acquired_lock_at IS NOT NULL OR waiting_since IS NOT NULL)
-            )",
-            now,
-            &machine_id
-        )
-        .execute(&mut *tx)
-        .await?;
-
-        // acquire a job only if all tickets for that job are in waiting state.
-        let jobs = query!(
-            // acquire job if there is no ticket where not waiting
-            "UPDATE jobs SET acquired_lock_at = ? WHERE jobs.acquired_lock_at IS NULL
-                AND NOT EXISTS (
-                    SELECT 1 FROM tickets WHERE
-                        tickets.job_id = jobs.id
-                        AND tickets.waiting_since IS NULL
-            )
-            RETURNING jobs.id",
+        // When all tickets for the job are in the "wavefront" (all of them are
+        // at the front of their respective queues), then set the job to acquired.
+        let acquired_jobs = query!(
+            "UPDATE jobs
+                SET acquired_lock_at = ?
+            WHERE
+                NOT EXISTS (
+                    SELECT id FROM tickets
+                    WHERE tickets.job_id = jobs.id
+                    EXCEPT SELECT id FROM wavefront
+            ) RETURNING id",
             now
         )
         .fetch_all(&mut *tx)
         .await?;
 
         // set tickets belonging to acquired jobs to acquired
-        if !jobs.is_empty() {
+        if !acquired_jobs.is_empty() {
             let mut query_builder = QueryBuilder::new("UPDATE tickets SET acquired_lock_at = ");
             query_builder
                 .push_bind(now)
                 .push(" WHERE tickets.job_id IN (");
 
             let mut separated = query_builder.separated(", ");
-            for job in jobs {
+            for job in acquired_jobs {
                 separated.push_bind(job.id);
             }
             separated.push_unseparated(") ");
@@ -201,7 +181,12 @@ async fn main() -> Result<()> {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .create_if_missing(true);
-    let pool = SqlitePool::connect_with(options).await?;
+    let pool = SqlitePoolOptions::new()
+        // A single connection is used to simplify reasoning about database-specific
+        // locking semantics. It also means that `BEGIN IMMEDIATE` can never fail.
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
     migrate!().run(&pool).await?;
 
     let client = openidconnect::reqwest::ClientBuilder::new()
@@ -239,6 +224,18 @@ async fn main() -> Result<()> {
         machine_channels: Arc::new(Mutex::new(HashMap::new())),
         auth,
     };
+
+    // Setup background task to clean up timed out jobs
+    let state_cloned = state.clone();
+    task::spawn(async move {
+        let mut interval = time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+
+        loop {
+            interval.tick().await;
+            let _ = state_cloned.release_expired_locks().await;
+        }
+    });
 
     let app = router()
         .route_layer(from_fn_with_state(state.clone(), auth::layer))

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs\n                SET acquired_lock_at = ?\n            WHERE\n                NOT EXISTS (\n                    SELECT id FROM tickets\n                    WHERE tickets.job_id = jobs.id\n                    EXCEPT SELECT id FROM wavefront\n            ) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "91973d1d4e1ac38dab55d48fac31321a88988ee47d95aec2216244ac22ce5a30"
+}
