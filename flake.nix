@@ -2,21 +2,10 @@
   description = "Server for locking mq.sh and iq.sh.";
 
   inputs = {
-    nix-github-actions.url = "github:nix-community/nix-github-actions";
-    nix-github-actions.inputs.nixpkgs.follows = "nixpkgs";
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
   };
 
   outputs = inputs: {
-    githubActions = inputs.nix-github-actions.lib.mkGithubMatrix {
-      checks = inputs.nixpkgs.lib.getAttrs [
-        "x86_64-linux"
-        "x86_64-darwin"
-        "aarch64-linux"
-        "aarch64-darwin"
-      ] inputs.self.packages;
-    };
-
     devShells = builtins.mapAttrs (system: pkgs: {
       default = pkgs.mkShell {
         packages = with pkgs; [
