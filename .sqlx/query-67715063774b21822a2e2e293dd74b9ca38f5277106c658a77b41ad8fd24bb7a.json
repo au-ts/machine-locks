@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tickets\n            SET released_lock_at = ?\n            WHERE job_id = ?\n            RETURNING machine_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "machine_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tickets",
+            "name": "machine_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "67715063774b21822a2e2e293dd74b9ca38f5277106c658a77b41ad8fd24bb7a"
+}

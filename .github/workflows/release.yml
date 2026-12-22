@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build - ${{ matrix.platform.name }}
+    runs-on: ${{ matrix.platform.os }}
+    strategy:
+      matrix:
+        platform:
+          - name: Linux ARM64
+            os: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: Linux x86-64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - name: macOS ARM64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macOS x86-64
+            os: macos-26-intel
+            target: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Build client with cargo
+        id: build_client
+        shell: bash
+        run: |
+            BINARY_PATH=$(cargo build -p machine-locks-client --release --target ${{ matrix.platform.target }} --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .target.name == "machine-locks-client" and .executable != null) | .executable')
+            echo "path=$BINARY_PATH" >> $GITHUB_OUTPUT
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: machine-locks-client-${{ matrix.platform.target }}
+          path: ${{ steps.build_client.outputs.path }}
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Create release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" ./artifacts/* \
+            --title "Release ${{ github.ref_name }}" \
+            --generate-notes
